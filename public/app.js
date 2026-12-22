@@ -1,704 +1,384 @@
-let accessToken = null;
-let player = null;
-let deviceId = null;
-let isPlayerReady = false;
-let previewTimeoutId = null;
-let playlist = [];
-let currentIndex = 0;
+import { demoTracks, renderMelody } from "./demo.js";
+import { loadLocalTracks, loadSpotifyTracks, matchGuess, normalize, shuffle } from "./round.js";
+import { connectSpotify } from "./spotify.js";
 
-/* ELEMENTOS UI */
-const statusEl = document.getElementById("status");
-const notLoggedEl = document.getElementById("not-logged");
-const playerUiEl = document.getElementById("player-ui");
-const playlistMetaEl = document.getElementById("playlist-meta");
+const element = id => document.getElementById(id);
+const setup = element("setup");
+const setupForm = element("setup-form");
+const setupError = element("setup-error");
+const game = element("game");
+const guessForm = element("guess");
+const fields = ["title", "artist", "year"];
+const labels = { title: "canción", artist: "artista", year: "año" };
+const audio = new Audio();
+const playButton = element("play");
+const pauseButton = element("pause");
 
-const playlistPicker = document.getElementById("playlist-picker");
-const btnLoadPlaylist = document.getElementById("btn-load-playlist");
+let players = [];
+let tracks = [];
+let round = 0;
+let answers = [];
+let stage = "setup";
+let skippedTracks = 0;
+let audioUrl = "";
+let previewStart = null;
+let previewEnd = 0;
+let playbackRequest = 0;
+let spotifyConnected = false;
+let spotify;
+let spotifyClip;
+let missingReason;
 
-const btnPlay = document.getElementById("btn-play");
-const btnStop = document.getElementById("btn-stop");
-const btnNext = document.getElementById("btn-next");
-const btnPrev = document.getElementById("btn-prev");
-const btnReveal = document.getElementById("btn-reveal");
-
-const infoTotal = document.getElementById("info-total");
-const infoIndex = document.getElementById("info-index");
-const infoUriTop = document.getElementById("info-uri-top");
-
-const infoTitle = document.getElementById("info-title");
-const infoArtist = document.getElementById("info-artist");
-const infoYear = document.getElementById("info-year");
-
-const deviceStatusEl = document.getElementById("device-status");
-const btnUpload = document.getElementById("btn-upload-playlist");
-const fileInput = document.getElementById("playlist-file");
-const btnCreatePlaylist = document.getElementById("btn-create-playlist");
-const createOverlay = document.getElementById("create-playlist-overlay");
-const btnGeneratePlaylist = document.getElementById("btn-generate-playlist");
-const btnCancelCreate = document.getElementById("btn-cancel-create");
-const playlistInstructionsInput = document.getElementById("playlist-instructions");
-
-btnUpload.onclick = () => fileInput.click();
-
-// Mostrar overlay de creación
-btnCreatePlaylist.onclick = () => {
-  createOverlay.classList.remove("hidden");
-  playlistInstructionsInput.focus();
-};
-
-// Ocultar overlay
-btnCancelCreate.onclick = () => {
-  createOverlay.classList.add("hidden");
-  playlistInstructionsInput.value = "";
-};
-
-// Cerrar overlay al hacer clic fuera
-createOverlay.onclick = (e) => {
-  if (e.target === createOverlay) {
-    createOverlay.classList.add("hidden");
-    playlistInstructionsInput.value = "";
-  }
-};
-
-// Generar playlist
-btnGeneratePlaylist.onclick = async () => {
-  const instructions = playlistInstructionsInput.value.trim();
-  if (!instructions) {
-    showToast("Por favor, escribe las instrucciones para la playlist", "error");
-    return;
-  }
-
-  createOverlay.classList.add("hidden");
-  showProgressModal(true);
-  updateProgressModal("Generando playlist con IA...", 0, 100);
-
-  try {
-    const res = await fetch("/api/generate-playlist", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ instructions }),
-    });
-
-    if (!res.ok) {
-      const error = await res.text();
-      throw new Error(error || "Error generando playlist");
-    }
-
-    const data = await res.json();
-    updateProgressModal("Buscando canciones en Spotify...", 0, 100);
-    
-    // Parsear la playlist generada
-    let lines = parseTsv(data.playlist);
-    
-    // Completar URLs de Spotify
-    lines = await fillMissingSpotifyUrls(lines, accessToken, (done, total) => {
-      updateProgressModal(`Buscando ${done}/${total}…`, done, total);
-    });
-    
-    // Construir TSV final
-    const finalTsv = buildTsv(lines);
-    
-    // Guardar la playlist en el servidor
-    const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, -5);
-    const filename = `playlist_generada_${timestamp}.tsv`;
-    await uploadFinalPlaylist(finalTsv, filename);
-    
-    // Cargar la playlist en el reproductor
-    await loadPlaylistString(finalTsv);
-    
-    await loadAvailablePlaylists();
-    showToast("✅ Playlist generada y cargada correctamente");
-  } catch (err) {
-    console.error("Error generando playlist:", err);
-    showToast("Error generando playlist: " + err.message, "error");
-  } finally {
-    showProgressModal(false);
-    playlistInstructionsInput.value = "";
-  }
-};
-
-fileInput.onchange = async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-
-  if (!file.name.endsWith(".tsv")) {
-    showToast("El archivo debe ser .tsv", "error");
-    return;
-  }
-
-  const text = await file.text();
-  let lines = parseTsv(text);
-
-  showProgressModal(true);
-  updateProgressModal("Buscando canciones...", 0, lines.length);
-
-  lines = await fillMissingSpotifyUrls(lines, accessToken, (done, total) => {
-    updateProgressModal(`Buscando ${done}/${total}…`, done, total);
-  });
-
-  showProgressModal(false);
-
-  const finalTsv = buildTsv(lines);
-
-  await uploadFinalPlaylist(finalTsv, file.name);
-
-  await loadAvailablePlaylists();
-};
-
-
-const playlistSelector = document.getElementById("playlist-selector");
-const playlistHeader = document.getElementById("playlist-header");
-
-function collapsePlaylistSelector() {
-  playlistSelector.classList.add("collapsed");
+function showAudioStatus(message) {
+  element("audio-status").textContent = message;
+  element("audio-status").hidden = !message;
 }
 
-function expandPlaylistSelector() {
-  playlistSelector.classList.remove("collapsed");
+function stopAudio() {
+  playbackRequest++;
+  audio.pause();
+  if (spotifyClip) {
+    spotify.pause().catch(() => showAudioStatus("No se pudo pausar el reproductor de Spotify."));
+  }
+  playButton.disabled = false;
+  pauseButton.disabled = true;
 }
 
-playlistHeader.addEventListener("click", () => {
-  playlistSelector.classList.toggle("collapsed");
+function clearAudio() {
+  stopAudio();
+  spotifyClip = null;
+  audio.removeAttribute("src");
+  audio.load();
+  if (audioUrl) URL.revokeObjectURL(audioUrl);
+  audioUrl = "";
+  previewStart = null;
+  previewEnd = 0;
+}
+
+function prepareAudio(track) {
+  clearAudio();
+  playButton.textContent = "Escuchar fragmento";
+  if (track.spotifyId) {
+    spotifyClip = { trackId: track.spotifyId };
+    return;
+  }
+  audioUrl = URL.createObjectURL(track.file || renderMelody(track));
+  audio.src = audioUrl;
+}
+
+audio.addEventListener("loadedmetadata", () => {
+  if (!Number.isFinite(audio.duration)) return;
+  previewStart = Math.random() * Math.max(audio.duration - 30, 0);
+  previewEnd = Math.min(audio.duration, previewStart + 30);
+  audio.currentTime = previewStart;
 });
 
-/* -------------------------------------------------------
-   LISTAR PLAYLISTS DISPONIBLES (BACKEND)
----------------------------------------------------------*/
-async function loadAvailablePlaylists() {
-  const res = await fetch("/api/playlists");
-  const data = await res.json();
-
-  playlistPicker.innerHTML = "";
-
-  data.playlists.forEach((name) => {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    playlistPicker.appendChild(opt);
-  });
+async function playPreview() {
+  if (!["answering", "ready"].includes(stage)) return;
+  const request = ++playbackRequest;
+  showAudioStatus("");
+  playButton.disabled = true;
+  pauseButton.disabled = false;
+  try {
+    if (spotifyClip) {
+      await spotify.play(spotifyClip, finishPreview);
+    } else {
+      await audio.play();
+    }
+  } catch (error) {
+    if (request !== playbackRequest) return;
+    stopAudio();
+    showAudioStatus(spotifyClip ? error.message
+      : "No se pudo reproducir este archivo. Puedes pasar los turnos y continuar con la siguiente pista.");
+  }
 }
 
-/* -------------------------------------------------------
-   CARGAR PLAYLIST SELECCIONADA DEL BACKEND
----------------------------------------------------------*/
-async function loadPlaylistFromBackend() {
-  const name = playlistPicker.value;
-  if (!name) return;
+function finishPreview() {
+  stopAudio();
+  if (previewStart !== null) audio.currentTime = previewStart;
+  playButton.textContent = "Repetir fragmento";
+  showAudioStatus("Fragmento terminado.");
+}
 
-  statusEl.classList.remove("hidden");
-  statusEl.textContent = `Cargando playlist "${name}"…`;
+function updateScores() {
+  const scores = [...players].sort((first, second) => second.points - first.points);
+  element("scores").replaceChildren(...scores.map(player => {
+    const row = document.createElement("li");
+    const points = document.createElement("strong");
+    points.textContent = `${player.points} ${player.points === 1 ? "punto" : "puntos"}`;
+    const name = document.createElement("span");
+    name.textContent = player.name;
+    row.append(points, name);
+    return row;
+  }));
+}
 
-  const res = await fetch(`/api/load-playlist?name=${encodeURIComponent(name)}`);
-  if (!res.ok) {
-    showToast("No se pudo cargar la playlist desde el servidor: ", "error");
+function updateTurn(focus = false) {
+  element("turn").textContent = `Turno de ${players[answers.length].name}`;
+  if (focus) element("turn").focus();
+}
+
+function beginRound() {
+  stage = "answering";
+  answers = [];
+  guessForm.reset();
+  guessForm.hidden = false;
+  element("playback").hidden = false;
+  element("reveal").hidden = true;
+  element("result").hidden = true;
+  element("winner").hidden = true;
+  element("round").textContent = `Ronda ${round + 1} de ${tracks.length}`;
+  const missingMessage = skippedTracks === 1
+    ? `Se omitió una pista del TSV: ${missingReason}.`
+    : `Se omitieron ${skippedTracks} pistas del TSV: ${missingReason}.`;
+  showAudioStatus(round === 0 && skippedTracks ? missingMessage : "");
+  prepareAudio(tracks[round]);
+  updateTurn();
+  element("round").focus();
+}
+
+function recordGuess(guess) {
+  if (stage !== "answering") return;
+  answers.push(guess);
+  guessForm.reset();
+  if (answers.length < players.length) {
+    updateTurn(true);
+    return;
+  }
+  stage = "ready";
+  guessForm.hidden = true;
+  element("reveal").hidden = false;
+  element("reveal").focus();
+}
+
+function revealRound() {
+  if (stage !== "ready") return;
+  stage = "revealed";
+  stopAudio();
+  showAudioStatus("");
+  const track = tracks[round];
+  element("solution").textContent = track.title;
+  element("solution-details").textContent = `${track.artist} · ${track.year}`;
+  const resultRows = players.map((player, index) => {
+    const matches = matchGuess(track, answers[index]);
+    const correct = fields.filter(field => matches[field]);
+    player.points += correct.length;
+    const row = document.createElement("li");
+    row.textContent = `${player.name}: +${correct.length}`;
+    if (correct.length) row.textContent += ` · ${correct.map(field => labels[field]).join(", ")}`;
+    return row;
+  });
+  updateScores();
+  element("round-scores").replaceChildren(...resultRows);
+  element("playback").hidden = true;
+  element("reveal").hidden = true;
+  element("result").hidden = false;
+  element("next").textContent = round + 1 < tracks.length ? "Siguiente ronda" : "Ver resultado final";
+  element("solution").focus();
+}
+
+function nextRound() {
+  if (stage !== "revealed") return;
+  round++;
+  if (round < tracks.length) {
+    beginRound();
     return;
   }
 
-  const data = await res.json();
-  await loadPlaylistString(data.content);
-
-  statusEl.textContent = `Playlist "${name}" cargada correctamente.`;
+  stage = "finished";
+  clearAudio();
+  element("result").hidden = true;
+  element("round").textContent = "Partida terminada";
+  const highest = Math.max(...players.map(player => player.points));
+  const winners = players.filter(player => player.points === highest).map(player => player.name);
+  const winner = element("winner");
+  winner.textContent = players.length === 1 ? `Puntuación final: ${highest} de ${tracks.length * 3}.`
+    : winners.length === 1 ? `Gana ${winners[0]} con ${highest} ${highest === 1 ? "punto" : "puntos"}.`
+    : `Empate a ${highest} ${highest === 1 ? "punto" : "puntos"} entre ${winners.join(", ")}.`;
+  winner.hidden = false;
+  element("round").focus();
 }
 
-/* -------------------------------------------------------
-   CARGAR PLAYLIST A PARTIR DE TEXTO TSV
----------------------------------------------------------*/
-async function loadPlaylistString(text) {
-  const lines = text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
-
-  playlist = lines.map((line) => {
-    const cols = line.split("\t").map((c) => c.trim());
-    const artist = cols[0] || "";
-    const title = cols[1] || "";
-    const year = cols[2] || "";
-    const url = cols[3] || "";
-
-    let trackId = "";
-    const m = url.match(/track\/([A-Za-z0-9]+)(\?|$)/);
-    if (m) trackId = m[1];
-
-    const uri = trackId ? `spotify:track:${trackId}` : "";
-    return { uri, title, artist, year, trackId };
-  });
-
-  playlist = playlist.filter((s) => s.uri);
-  shuffleArray(playlist);
-
-  currentIndex = 0;
-  updateMetaInfo();
-
-  playlistMetaEl.classList.remove("hidden");
-  collapsePlaylistSelector();
-  playerUiEl.classList.remove("hidden");
-
+function updateSource() {
+  const source = setupForm.elements.source.value;
+  const custom = source === "files";
+  element("import").hidden = !custom;
+  element("demo-hint").hidden = source !== "demo";
+  element("spotify-options").hidden = source !== "spotify";
+  element("playlist").required = custom;
+  element("files").required = custom;
 }
 
-/* -------------------------------------------------------
-   UTILIDADES
----------------------------------------------------------*/
-function showToast(message, type = "success") {
-  console.log(message);
-  const container = document.getElementById("toast-container");
-  const toast = document.createElement("div");
-  toast.className = "toast " + (type === "error" ? "error" : "");
-  toast.textContent = message;
+setupForm.addEventListener("change", updateSource);
 
-  container.appendChild(toast);
-
-  setTimeout(() => {
-    toast.remove();
-  }, 3500);
-}
-
-function shuffleArray(array) {
-  for (let i = array.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [array[i], array[j]] = [array[j], array[i]];
-  }
-}
-
-function updateMetaInfo() {
-  const song = playlist[currentIndex];
-  if (!song) return;
-
-  infoTotal.textContent = playlist.length;
-  infoIndex.textContent = `${currentIndex + 1} / ${playlist.length}`;
-  infoUriTop.textContent = song.uri;
-
-  statusEl.textContent = `Lista para reproducir: ${song.title} — ${song.artist}`;
-}
-
-function showProgressModal(show) {
-  document.getElementById("progress-modal").classList.toggle("hidden", !show);
-}
-
-function updateProgressModal(text, done, total) {
-  document.getElementById("progress-title").textContent = text;
-  const pct = Math.floor((done / total) * 100);
-  document.getElementById("progress-value").style.width = pct + "%";
-  document.getElementById("progress-text").textContent = `${pct}% completado`;
-}
-
-/* -------------------------------------------------------
-   SPOTIFY AUTH + PLAYER
----------------------------------------------------------*/
-async function fetchSpotifyToken() {
-  const res = await fetch("/api/spotify-token");
-  if (!res.ok) throw new Error("No token");
-  return (await res.json()).accessToken;
-}
-
-async function init() {
+async function checkSpotify() {
+  const status = element("spotify-status");
   try {
-    accessToken = await fetchSpotifyToken();
+    const response = await fetch("/api/spotify/status");
+    if (!response.ok) throw new Error();
+    const { configured, connected } = await response.json();
+    element("spotify-login").hidden = !configured;
+    if (!configured) {
+      status.textContent = "Spotify aún no está configurado en este servidor.";
+      if (setupForm.elements.source.value === "spotify") {
+        setupForm.elements.source.value = "demo";
+        updateSource();
+      }
+      return;
+    }
+    if (!connected) {
+      status.textContent = new URLSearchParams(location.search).get("spotify") === "error"
+        ? "La conexión con Spotify no se completó."
+        : "Conecta tu Spotify Premium para escuchar las canciones.";
+      return;
+    }
 
-    statusEl.classList.remove("hidden");
-    statusEl.textContent = "Conectado a Spotify.";
-
-    notLoggedEl.classList.add("hidden");
-    playerUiEl.classList.remove("hidden");
-
-    // 👉 Ahora sí mostramos el selector playlist
-    document.getElementById("playlist-selector").classList.remove("hidden");
-    expandPlaylistSelector();
-
-    setupSpotifyPlayer();
-
-    await loadAvailablePlaylists();
+    spotifyConnected = true;
+    status.textContent = "Spotify conectado.";
+    element("spotify-login").textContent = "Volver a conectar Spotify";
+    element("spotify-library").hidden = false;
+    const playlistsResponse = await fetch("/api/spotify/playlists");
+    if (!playlistsResponse.ok) throw new Error();
+    const { playlists } = await playlistsResponse.json();
+    const picker = element("spotify-playlist");
+    if (!playlists.length) {
+      picker.append(new Option("Selecciona un TSV", ""));
+      return;
+    }
+    for (const name of playlists) picker.append(new Option(name.replace(/\.tsv$/i, ""), name));
   } catch {
-    // No conectado a Spotify
-    statusEl.classList.remove("hidden");
-    statusEl.textContent = "Inicia sesión con Spotify Premium.";
-
-    notLoggedEl.classList.remove("hidden");
-
-    // Escondemos selector playlist
-    document.getElementById("playlist-selector").classList.add("hidden");
+    status.textContent = spotifyConnected
+      ? "No se pudieron cargar las playlists guardadas. Puedes elegir un archivo TSV."
+      : "No se pudo comprobar la conexión con Spotify.";
   }
 }
 
-window.onSpotifyWebPlaybackSDKReady = () => {
-  if (accessToken) setupSpotifyPlayer();
-};
-
-function setupSpotifyPlayer() {
-  if (player || !accessToken || typeof Spotify === "undefined") return;
-
-  player = new Spotify.Player({
-    name: "Gilderr Preview Web",
-    getOAuthToken: (cb) => cb(accessToken),
-    volume: 0.8,
-  });
-
-  player.addListener("ready", ({ device_id }) => {
-    deviceId = device_id;
-    isPlayerReady = true;
-    deviceStatusEl.textContent = "🟢 Player: listo";
-  });
-
-  player.addListener("not_ready", () => {
-    deviceStatusEl.textContent = "🔴 Player: no disponible";
-  });
-
-  player.connect();
+async function readPlaylist(file) {
+  if (file.size > 200 * 1024) throw new Error("El TSV debe ocupar como máximo 200 KB.");
+  return file.text();
 }
 
-// ---- helpers de normalización ----
-function normalizeText(str) {
-  return str
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "") // quita acentos
-    .replace(/[^a-z0-9\s]/g, "")     // quita símbolos
-    .replace(/\s+/g, " ")
-    .trim();
+async function getSpotifyPlaylist() {
+  const file = element("spotify-file").files[0];
+  if (file) return readPlaylist(file);
+  const name = element("spotify-playlist").value;
+  if (!name) throw new Error("Selecciona una playlist guardada o un archivo TSV.");
+  const response = await fetch(`/api/spotify/playlist?name=${encodeURIComponent(name)}`);
+  if (!response.ok) throw new Error("No se pudo cargar la playlist de Spotify.");
+  return response.text();
 }
 
-function isBadVersion(name) {
-  return /(live|en vivo|karaoke|instrumental|remaster|edit|version)/i.test(name);
-}
-
-// similitud simple tipo Jaccard
-function titleSimilarity(a, b) {
-  const A = new Set(a.split(" "));
-  const B = new Set(b.split(" "));
-  const inter = new Set([...A].filter(x => B.has(x)));
-  return inter.size / Math.max(A.size, B.size);
-}
-
-/* -------------------------------------------------------
-   search track + complete tsv
----------------------------------------------------------*/
-function normalizeText(str) {
-  return str
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "") // quita acentos
-    .replace(/[^a-z0-9\s]/g, "")     // quita símbolos
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function isBadVersion(name) {
-  return /(live|en vivo|karaoke|instrumental|remaster|edit|version)/i.test(name);
-}
-
-// similitud simple tipo Jaccard
-function titleSimilarity(a, b) {
-  const A = new Set(a.split(" "));
-  const B = new Set(b.split(" "));
-  const inter = new Set([...A].filter(x => B.has(x)));
-  return inter.size / Math.max(A.size, B.size);
-}
-
-// ---- FUNCIÓN PRINCIPAL ----
-async function searchSpotifyTrackSmart({ artist, title, year }, accessToken) {
-  const query = `track:${title} artist:${artist}`;
-  const url = `https://api.spotify.com/v1/search?q=${encodeURIComponent(
-    query
-  )}&type=track&limit=10`;
-
-  console.group("🎧 Spotify search");
-  console.log("Query:", query);
-
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` }
-  });
-
-  if (!res.ok) {
-    console.warn("Spotify search error", res.status);
-    console.groupEnd();
-    return null;
+element("generate-playlist").addEventListener("click", async () => {
+  const button = element("generate-playlist");
+  const start = element("start");
+  const prompt = element("playlist-prompt").value.trim();
+  const status = element("generation-status");
+  status.hidden = false;
+  if (!prompt) {
+    status.textContent = "Escribe qué música quieres incluir.";
+    element("playlist-prompt").focus();
+    return;
   }
-
-  const data = await res.json();
-  const items = data.tracks?.items || [];
-
-  if (items.length === 0) {
-    console.warn("Sin resultados Spotify");
-    console.groupEnd();
-    return null;
-  }
-
-  const nArtist = normalizeText(artist);
-  const nTitle = normalizeText(title);
-  const yearNum = parseInt(year, 10);
-
-  console.table(
-    items.map(i => ({
-      name: i.name,
-      artist: i.artists[0]?.name,
-      year: i.album.release_date?.slice(0, 4),
-      id: i.id
-    }))
-  );
-
-  let best = null;
-  let bestScore = -1;
-
-  for (const track of items) {
-    const tArtist = normalizeText(track.artists[0]?.name || "");
-    const tTitleRaw = track.name;
-    const tTitle = normalizeText(tTitleRaw);
-    const tYear = parseInt(track.album.release_date?.slice(0, 4), 10);
-
-    let score = 0;
-
-    // 1️⃣ artista exacto
-    if (tArtist === nArtist) score += 5;
-    else if (tArtist.includes(nArtist) || nArtist.includes(tArtist)) score += 3;
-
-    // 2️⃣ título exacto / flexible
-    if (tTitle === nTitle) score += 5;
-    else score += titleSimilarity(tTitle, nTitle) * 4;
-
-    // 3️⃣ penalizar versiones malas
-    if (isBadVersion(tTitleRaw)) score -= 4;
-
-    // 4️⃣ coincidencia de año
-    if (!isNaN(yearNum) && !isNaN(tYear)) {
-      if (tYear === yearNum) score += 2;
-      else if (Math.abs(tYear - yearNum) === 1) score += 1;
-      else score -= 1;
-    }
-
-    console.log("Evaluado:", {
-      track: track.name,
-      artist: track.artists[0]?.name,
-      year: tYear,
-      score
-    });
-
-    if (score > bestScore) {
-      bestScore = score;
-      best = track;
-    }
-  }
-
-  if (!best || bestScore < 3) {
-    console.warn("⚠️ No se encontró coincidencia fiable");
-    console.groupEnd();
-    return null;
-  }
-
-  console.log("✅ Seleccionado:", {
-    name: best.name,
-    artist: best.artists[0].name,
-    uri: best.uri,
-    score: bestScore
-  });
-
-  console.groupEnd();
-
-  return {
-    uri: best.uri,
-    url: best.external_urls.spotify,
-    trackId: best.id,
-    matchedName: best.name
-  };
-}
-
-function parseTsv(text) {
-  let lines = text.split("\n").map(l => l.trim()).filter(l => l.length > 0);
-
-  // Detectar cabecera automáticamente y saltarla
-  const first = lines[0].toLowerCase();
-  const hasHeader =
-    first.includes("artista") ||
-    first.includes("titulo") ||
-    first.includes("título") ||
-    first.includes("año") ||
-    first.includes("url");
-
-  if (hasHeader) {
-    lines = lines.slice(1); // eliminar la primera línea
-  }
-
-  return lines.map(line => {
-    const cols = line.split("\t").map(c => c.trim());
-    return {
-      artist: cols[0] || "",
-      title: cols[1] || "",
-      year: cols[2] || "",
-      url: cols[3] || "" // puede estar vacío
-    };
-  });
-}
-
-function buildTsv(lines) {
-  return lines
-    .map(l => `${l.artist}\t${l.title}\t${l.year}\t${l.url}`)
-    .join("\n");
-}
-
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-async function fillMissingSpotifyUrls(lines, accessToken, updateProgress) {
-  const total = lines.length;
-  const notFoundTracks = [];
-  const resolvedLines = [];
-
-  for (let i = 0; i < total; i++) {
-    const line = lines[i];
-
-    updateProgress(i + 1, total);
-
-    // Si ya tiene URL válida, se queda
-    if (line.url && line.url.includes("spotify.com/track/")) {
-      resolvedLines.push(line);
-      continue;
-    }
-
-    const result = await searchSpotifyTrackSmart(
-      {
-        artist: line.artist,
-        title: line.title,
-        year: line.year
-      },
-      accessToken
-    );
-
-    if (result) {
-      resolvedLines.push({
-        ...line,
-        url: result.url,
-        trackId: result.trackId
-      });
-    } else {
-      notFoundTracks.push(`${line.artist} – ${line.title}`);
-      console.warn("❌ No encontrada:", line.title, "-", line.artist);
-    }
-
-    // evitar 429
-    await sleep(80);
-  }
-
-  // Toast resumen
-  if (notFoundTracks.length > 0) {
-    showToast(
-      `⚠️ ${notFoundTracks.length} canciones eliminadas (no encontradas en Spotify)`,
-      "warning"
-    );
-  } else {
-    showToast("✅ Playlist completada correctamente", "success");
-  }
-
-  return resolvedLines;
-}
-
-
-async function uploadFinalPlaylist(tsvText, originalName) {
-  const blob = new Blob([tsvText], { type: "text/tab-separated-values" });
-  const file = new File([blob], originalName, { type: blob.type });
-
-  const formData = new FormData();
-  formData.append("playlist", file);
-
-  const res = await fetch("/api/upload-playlist", {
-    method: "POST",
-    body: formData
-  });
-
-  if (!res.ok) {
-    const msg = await res.text();
-    showToast("Error subiendo playlist: " + msg, "error");
-    return false;
-  }
-
-  showToast("Playlist subida correctamente ✔");
-  return true;
-}
-
-/* -------------------------------------------------------
-   PLAY / STOP / NEXT / PREV
----------------------------------------------------------*/
-async function playPreview30s() {
-  if (!isPlayerReady) return showToast("El player no está listo: ", "error");
-  const song = playlist[currentIndex];
-  if (!song) return;
-
-  // Obtener duración y calcular inicio aleatorio
-  let startMs = 0;
+  button.disabled = true;
+  start.disabled = true;
+  status.textContent = "Generando la lista y buscando las canciones en Spotify…";
   try {
-    const trackResp = await fetch(
-      `https://api.spotify.com/v1/tracks/${song.trackId}`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    );
+    const response = await fetch("/api/spotify/playlist/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    const picker = element("spotify-playlist");
+    picker.add(new Option(data.name.replace(/\.tsv$/i, ""), data.name), 0);
+    picker.value = data.name;
+    element("spotify-file").value = "";
+    const skipped = data.omitted ? ` · ${data.omitted} sin coincidencia fiable` : "";
+    status.textContent = `${data.count} ${data.count === 1 ? "canción lista" : "canciones listas"} · ${data.model}${skipped}`;
+  } catch (error) {
+    status.textContent = error.message || "No se pudo generar la playlist.";
+  } finally {
+    button.disabled = false;
+    start.disabled = false;
+  }
+});
 
-    const info = await trackResp.json();
-    const maxStart = Math.max(info.duration_ms - 30000, 0);
-    startMs = Math.floor(Math.random() * maxStart);
-  } catch {}
-
-  statusEl.textContent = `Reproduciendo canción ${currentIndex + 1}/${playlist.length}`;
-
-  await fetch(
-    `https://api.spotify.com/v1/me/player/play?device_id=${deviceId}`,
-    {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        uris: [song.uri],
-        position_ms: startMs,
-      }),
+setupForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const start = element("start");
+  if (stage !== "setup" || start.disabled) return;
+  start.disabled = true;
+  setupError.hidden = true;
+  try {
+    const names = element("players").value.split("\n").map(name => name.trim()).filter(Boolean);
+    const namesForComparison = new Set(names.map(normalize));
+    if (names.length < 1 || names.length > 12 || names.some(name => name.length > 40)) {
+      throw new Error("Indica entre 1 y 12 jugadores con nombres de hasta 40 caracteres.");
     }
-  );
+    if (namesForComparison.size !== names.length) throw new Error("Usa un nombre distinto para cada jugador.");
 
-  if (previewTimeoutId) clearTimeout(previewTimeoutId);
-  previewTimeoutId = setTimeout(stopPlayback, 30000);
-}
+    let selected = demoTracks;
+    skippedTracks = 0;
+    const source = setupForm.elements.source.value;
+    if (source === "files") {
+      const tsv = await readPlaylist(element("playlist").files[0]);
+      const imported = loadLocalTracks(tsv, element("files").files);
+      ({ tracks: selected, missing: skippedTracks } = imported);
+      missingReason = "faltaba el audio";
+    } else if (source === "spotify") {
+      if (!spotifyConnected) throw new Error("Conecta tu Spotify Premium antes de empezar.");
+      const imported = loadSpotifyTracks(await getSpotifyPlaylist());
+      ({ tracks: selected, missing: skippedTracks } = imported);
+      missingReason = "faltaba un enlace de Spotify válido";
+      spotify ||= await connectSpotify(message => {
+        if (spotifyClip) {
+          stopAudio();
+          showAudioStatus(message);
+        } else {
+          element("spotify-status").textContent = message;
+        }
+      });
+    }
+    players = names.map(name => ({ name, points: 0 }));
+    tracks = shuffle(selected);
+    round = 0;
+    updateScores();
+    setup.hidden = true;
+    game.hidden = false;
+    beginRound();
+  } catch (error) {
+    setupError.textContent = error.message;
+    setupError.hidden = false;
+  } finally {
+    start.disabled = false;
+  }
+});
 
-async function stopPlayback() {
-  await fetch("https://api.spotify.com/v1/me/player/pause", {
-    method: "PUT",
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  statusEl.textContent = "Reproducción detenida.";
-}
+guessForm.addEventListener("submit", event => {
+  event.preventDefault();
+  recordGuess(Object.fromEntries(fields.map(field => [field, element(field).value.trim()])));
+});
+element("pass").addEventListener("click", () => recordGuess({ title: "", artist: "", year: "" }));
+element("reveal").addEventListener("click", revealRound);
+element("next").addEventListener("click", nextRound);
+element("restart").addEventListener("click", () => {
+  if (stage !== "finished" && !window.confirm("¿Terminar la partida y borrar su marcador?")) return;
+  clearAudio();
+  stage = "setup";
+  game.hidden = true;
+  setup.hidden = false;
+  element("players").focus();
+});
 
-btnPlay.onclick = playPreview30s;
-btnStop.onclick = stopPlayback;
-
-btnNext.onclick = () => {
-  if (currentIndex < playlist.length - 1) {
-    currentIndex++;
-    stopPlayback();
-    updateMetaInfo();
-    document.getElementById("song-info").classList.add("hidden");
-  } else showToast("Final de la playlist: ");
-};
-
-btnPrev.onclick = () => {
-  if (currentIndex > 0) {
-    currentIndex--;
-    stopPlayback();
-    updateMetaInfo();
-    document.getElementById("song-info").classList.add("hidden");
-  } else showToast("Inicio de la playlist: ");
-};
-
-btnReveal.onclick = () => {
-  const song = playlist[currentIndex];
-  if (!song) return;
-
-  infoTitle.textContent = song.title;
-  infoArtist.textContent = song.artist;
-  infoYear.textContent = song.year;
-
-  document.getElementById("song-info").classList.remove("hidden");
-};
-
-btnLoadPlaylist.onclick = loadPlaylistFromBackend;
-
-/* Start */
-document.addEventListener("DOMContentLoaded", init);
+playButton.addEventListener("click", playPreview);
+pauseButton.addEventListener("click", () => {
+  stopAudio();
+  playButton.textContent = "Continuar fragmento";
+  showAudioStatus("Fragmento en pausa.");
+});
+audio.addEventListener("timeupdate", () => {
+  if (!audio.paused && previewEnd && audio.currentTime >= previewEnd) finishPreview();
+});
+audio.addEventListener("ended", finishPreview);
+checkSpotify();

@@ -1,124 +1,104 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="es">
-  <head>
-    <meta charset="UTF-8" />
-    <title>Gilderr (30s)</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="stylesheet" href="/style.css" />
-  </head>
-  <body>
-    <div class="app">
-      <div id="app-logo" class="app-logo">
-        <img src="/img/gilderr-logo.png" alt="Gilderr logo" />
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Escucha un fragmento y adivina la canción, el artista y el año en Gilderr.">
+  <title>Gilderr · Juego musical</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <img src="/img/gilderr-logo.png" alt="" width="58" height="58">
+      <div>
+        <h1>Gilderr</h1>
+        <p>Escucha y adivina. Hasta 30 segundos por canción.</p>
       </div>
-      <h1>Gilderr (30s)</h1>
+    </header>
 
-      <div id="status" class="status hidden">
-        Comprobando conexión con Spotify…
-      </div>
-
-      <!-- Selector de playlist -->
-      <div id="playlist-selector" class="card accordion hidden">
-        <div id="playlist-header" class="accordion-header">
-          <strong>Selecciona una playlist</strong>
-          <span id="playlist-toggle">▾</span>
-        </div>
-
-        <div id="playlist-body" class="accordion-body">
-          <div class="playlist-select-wrapper">
-            <span class="playlist-icon">🗂️</span>
-            <select id="playlist-picker" class="playlist-select"></select>
+    <section class="panel" id="setup">
+      <h2>Nueva partida</h2>
+      <form id="setup-form">
+        <label for="players">Jugadores, uno por línea</label>
+        <textarea id="players" rows="3" required maxlength="490">Jugador 1</textarea>
+        <fieldset>
+          <legend>Música</legend>
+          <label class="choice"><input type="radio" name="source" value="spotify" checked> Spotify Premium</label>
+          <label class="choice"><input type="radio" name="source" value="demo"> Clásicos de prueba</label>
+          <label class="choice"><input type="radio" name="source" value="files"> Mis archivos de audio</label>
+          <div id="spotify-options">
+            <p class="hint" id="spotify-status" role="status">Comprobando la conexión con Spotify…</p>
+            <a id="spotify-login" href="/api/spotify/login" hidden>Conectar con Spotify</a>
+            <div id="spotify-library" hidden>
+              <label for="spotify-playlist">Playlist guardada</label>
+              <select id="spotify-playlist"></select>
+              <label for="spotify-file">O elige una playlist TSV con enlaces de Spotify</label>
+              <input id="spotify-file" type="file" accept=".tsv,text/tab-separated-values">
+              <details>
+                <summary>Crear playlist con IA</summary>
+                <label for="playlist-prompt">Describe la música que quieres</label>
+                <textarea id="playlist-prompt" rows="2" maxlength="700" placeholder="Rock español de los 90"></textarea>
+                <button id="generate-playlist" class="secondary" type="button">Generar playlist</button>
+                <p class="hint" id="generation-status" role="status" hidden></p>
+              </details>
+            </div>
           </div>
+          <div id="import" hidden>
+            <label for="playlist">Playlist TSV</label>
+            <input id="playlist" type="file" accept=".tsv,text/tab-separated-values">
+            <label for="files">Archivos de audio</label>
+            <input id="files" type="file" accept="audio/*,.mp3,.m4a,.mp4,.ogg,.opus,.wav,.flac,.aac,.webm" multiple>
+            <p class="hint">Usa la quinta columna del TSV para indicar el archivo de cada canción. En listas antiguas, también se busca por «Artista - Canción». El navegador abre tus archivos directamente.</p>
+            <a href="/playlist-ejemplo.tsv" download>Descargar plantilla TSV</a>
+          </div>
+          <p class="hint" id="demo-hint" hidden>Cinco melodías sintetizadas de obras clásicas. El año corresponde a la composición o al estreno de la obra.</p>
+        </fieldset>
+        <p>1 punto por cada acierto de canción, artista o año.</p>
+        <button id="start" type="submit">Empezar partida</button>
+        <p id="setup-error" role="alert" hidden></p>
+      </form>
+    </section>
 
-          <button id="btn-load-playlist" class="btn-secondary">
-            📂 Cargar playlist
-          </button>
-          <button id="btn-upload-playlist" class="btn-secondary">
-            ⬆️ Subir playlist
-          </button>
-          <button id="btn-create-playlist" class="btn-secondary">
-            🪄 Crear
-          </button>
-
-          <!-- input oculto -->
-          <input
-            type="file"
-            id="playlist-file"
-            accept=".tsv"
-            style="display: none;"
-          />
+    <section id="game" hidden>
+      <section class="panel" aria-labelledby="round">
+        <h2 id="round" tabindex="-1"></h2>
+        <div id="playback" class="actions">
+          <button id="play" type="button">Escuchar fragmento</button>
+          <button id="pause" type="button" class="secondary" disabled>Pausar</button>
         </div>
-      </div>
-      
-      <!-- Pantalla login -->
-      <div id="not-logged" class="card hidden">
-        <p>
-          Necesitas iniciar sesión con tu cuenta <strong>Spotify Premium</strong>.
-        </p>
-        <a class="btn" href="/login">Conectar con Spotify</a>
-      </div>
+        <p id="audio-status" role="status" hidden></p>
+        <form id="guess">
+          <h3 id="turn" tabindex="-1"></h3>
+          <div class="answers">
+            <label for="title">Canción<input id="title" maxlength="160" autocomplete="off"></label>
+            <label for="artist">Artista o grupo<input id="artist" maxlength="160" autocomplete="off"></label>
+            <label for="year">Año<input id="year" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off"></label>
+          </div>
+          <div class="actions">
+            <button type="submit">Guardar respuesta</button>
+            <button type="button" id="pass" class="secondary">Pasar turno</button>
+          </div>
+        </form>
+        <button id="reveal" type="button" hidden>Revelar respuesta</button>
 
-      <!-- UI principal -->
-      <div id="player-ui" class="card hidden">
-        <p><strong>Reproductor:</strong></p>
-        <p>
-          🟢 Conectado a Spotify <br />
-          <span id="device-status">🟡 Player: esperando…</span>
-        </p>
-
-        <div id="playlist-meta" class="song-info hidden">
-          <p><strong>Total canciones:</strong> <span id="info-total"></span></p>
-          <p><strong>Canción actual:</strong> <span id="info-index"></span></p>
-          <p><strong>URI actual:</strong> <span id="info-uri-top" class="truncate-uri"></span></p>
-        </div>
-
-        <div class="nav-buttons">
-          <button id="btn-prev" class="btn-secondary">⬅️ Atrás</button>
-          <button id="btn-next" class="btn-secondary">➡️ Siguiente</button>
+        <div id="result" hidden>
+          <h3 id="solution" tabindex="-1"></h3>
+          <p id="solution-details"></p>
+          <ul id="round-scores"></ul>
+          <button id="next" type="button">Siguiente ronda</button>
         </div>
 
-        <div class="buttons">
-          <button id="btn-play" class="btn">▶️ Reproducir preview (30s)</button>
-          <button id="btn-stop" class="btn-secondary">⏹️ Parar</button>
-          <button id="btn-reveal" class="btn-secondary">👁️ Revelar</button>
-        </div>
+        <p id="winner" role="status" hidden></p>
+      </section>
 
-        <div id="song-info" class="song-info hidden">
-          <p><strong>Título:</strong> <span id="info-title"></span></p>
-          <p><strong>Artista:</strong> <span id="info-artist"></span></p>
-          <p><strong>Año:</strong> <span id="info-year"></span></p>
-        </div>
-      </div>
-    </div>
-    <div id="toast-container"></div>
-    <div id="progress-modal" class="modal hidden">
-  <div class="modal-content">
-      <h3 id="progress-title">Procesando…</h3>
-      <div class="progress-bar">
-        <div id="progress-value"></div>
-      </div>
-      <p id="progress-text"></p>
-    </div>
-  </div>
-    <div id="create-playlist-overlay" class="overlay hidden">
-      <div class="overlay-content">
-        <h3>Crear playlist con IA</h3>
-        <p class="overlay-hint">Describe el tipo de playlist que quieres crear (género, época, estado de ánimo, etc.)</p>
-        <textarea
-          id="playlist-instructions"
-          class="playlist-instructions-input"
-          placeholder="Ejemplo: Canciones de rock alternativo de los años 90, o música relajante para estudiar..."
-          rows="6"
-        ></textarea>
-        <div class="overlay-buttons">
-          <button id="btn-generate-playlist" class="btn">✨ Generar</button>
-          <button id="btn-cancel-create" class="btn-secondary">Cancelar</button>
-        </div>
-      </div>
-    </div>
-    <!-- SDK de Spotify -->
-    <script src="https://sdk.scdn.co/spotify-player.js"></script>
-    <script src="/app.js?v=20"></script>
-
-  </body>
+      <section class="panel scoreboard" aria-labelledby="score-heading">
+        <h2 id="score-heading">Marcador</h2>
+        <ol id="scores"></ol>
+      </section>
+      <button id="restart" type="button" class="secondary">Nueva partida</button>
+    </section>
+  </main>
+</body>
 </html>

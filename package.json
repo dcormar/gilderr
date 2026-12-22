@@ -1,18 +1,14 @@
 {
   "name": "gilderr",
   "version": "1.0.0",
-  "description": "Gilderr usando Spotify Premium y preview de 30s",
+  "description": "Juego musical por turnos con fragmentos de hasta 30 segundos",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
-    "@google/generative-ai": "^0.24.1",
-    "dotenv": "^16.4.5",
-    "express": "^4.19.2",
-    "express-session": "^1.17.3",
-    "multer": "^2.0.2",
-    "node-fetch": "^2.7.0",
-    "path": "^0.12.7"
+    "dotenv": "^17.4.2",
+    "express": "^5.3.0",
+    "express-session": "^1.19.0"
   }
 }
